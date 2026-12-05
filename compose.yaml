@@ -106,6 +106,9 @@ services:
       ABACUS_DB_PASSWORD: ${ABACUS_DB_PASSWORD}
       ABACUS_JWT_SECRET: ${ABACUS_JWT_SECRET:?set ABACUS_JWT_SECRET in .env}
       ABACUS_OPERATORS: ${ABACUS_OPERATORS:-}
+      # "Try the demo" for visitors (US-12 in abacus), capped per hour.
+      ABACUS_DEMO: ${ABACUS_DEMO:-true}
+      ABACUS_DEMO_PER_HOUR: ${ABACUS_DEMO_PER_HOUR:-60}
     mem_limit: 640m
     depends_on:
       db: { condition: service_healthy }
