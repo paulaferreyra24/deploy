@@ -1,0 +1,167 @@
+# Every project on one server (README.md). Builds from the repositories cloned next to this
+# one: ../pulso, ../abacus, ../trama, ../black-hole-in-one, ../portfolio.
+#
+#   cp .env.example .env    # then fill it in
+#   docker compose up -d --build
+name: apps
+
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  # ── Edge ─────────────────────────────────────────────────────────────────────
+  caddy:
+    <<: *defaults
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [portfolio, pulso-web, abacus-web, trama-web, blackhole]
+
+  # ── Database: one PostgreSQL, one database and role per project ──────────────
+  db:
+    <<: *defaults
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PULSO_DB_PASSWORD: ${PULSO_DB_PASSWORD:?}
+      ABACUS_DB_PASSWORD: ${ABACUS_DB_PASSWORD:?}
+      TRAMA_DB_PASSWORD: ${TRAMA_DB_PASSWORD:?}
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  # ── Portfolio ────────────────────────────────────────────────────────────────
+  portfolio:
+    <<: *defaults
+    build: ../portfolio
+    image: apps/portfolio
+
+  # ── Pulso: API, worker and web app ───────────────────────────────────────────
+  pulso-api:
+    <<: *defaults
+    build: ../pulso/backend
+    image: apps/pulso-backend
+    environment: &pulso-env
+      PULSO_DATABASE_URL: postgresql+asyncpg://pulso:${PULSO_DB_PASSWORD}@db:5432/pulso
+      # Only the web app and Caddy reach the API, so every X-Forwarded-For it gets was set
+      # by one of them (ADR-0007 in pulso).
+      PULSO_FORWARDED_ALLOW_IPS: "*"
+      PULSO_SMTP_HOST: ${PULSO_SMTP_HOST:-}
+      PULSO_SMTP_PORT: ${PULSO_SMTP_PORT:-587}
+      PULSO_SMTP_USERNAME: ${PULSO_SMTP_USERNAME:-}
+      PULSO_SMTP_PASSWORD: ${PULSO_SMTP_PASSWORD:-}
+      PULSO_SMTP_FROM: ${PULSO_SMTP_FROM:-Pulso <alerts@pulso.local>}
+      PULSO_TELEGRAM_BOT_TOKEN: ${PULSO_TELEGRAM_BOT_TOKEN:-}
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      start_period: 30s
+
+  pulso-worker:
+    <<: *defaults
+    image: apps/pulso-backend
+    pull_policy: never # built by pulso-api
+    command: ["python", "-m", "pulso.worker"]
+    environment: *pulso-env
+    depends_on:
+      # The API applies the migrations at start.
+      pulso-api: { condition: service_healthy }
+
+  pulso-web:
+    <<: *defaults
+    build: ../pulso/frontend
+    image: apps/pulso-web
+    environment:
+      PULSO_API_URL: http://pulso-api:8000
+      PULSO_PUBLIC_API_URL: https://pulso.${DOMAIN}
+    depends_on:
+      pulso-api: { condition: service_healthy }
+
+  # ── Abacus: API and web app ──────────────────────────────────────────────────
+  abacus-api:
+    <<: *defaults
+    build: ../abacus/backend
+    image: apps/abacus-api
+    environment:
+      ABACUS_DB_URL: jdbc:postgresql://db:5432/abacus
+      ABACUS_DB_USER: abacus
+      ABACUS_DB_PASSWORD: ${ABACUS_DB_PASSWORD}
+      ABACUS_JWT_SECRET: ${ABACUS_JWT_SECRET:?set ABACUS_JWT_SECRET in .env}
+      ABACUS_OPERATORS: ${ABACUS_OPERATORS:-}
+    mem_limit: 640m
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      start_period: 60s
+
+  abacus-web:
+    <<: *defaults
+    build: ../abacus/frontend
+    image: apps/abacus-web
+    environment:
+      ABACUS_API: abacus-api:8080
+    depends_on:
+      abacus-api: { condition: service_healthy }
+
+  # ── Trama: two server instances behind the web app's balancer (ADR-0010) ─────
+  trama-server-1: &trama-server
+    <<: *defaults
+    build:
+      context: ../trama
+      dockerfile: apps/server/Dockerfile
+    image: apps/trama-server
+    environment:
+      DATABASE_URL: postgres://trama:${TRAMA_DB_PASSWORD}@db:5432/trama
+      TRUST_PROXY: "true"
+    depends_on:
+      db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      start_period: 20s
+
+  trama-server-2:
+    <<: *trama-server
+    build: !reset null
+    pull_policy: never # built by trama-server-1
+
+  trama-web:
+    <<: *defaults
+    build:
+      context: ../trama
+      dockerfile: apps/web/Dockerfile
+    image: apps/trama-web
+    environment:
+      TRAMA_SERVERS: trama-server-1:4000 trama-server-2:4000
+    depends_on: [trama-server-1, trama-server-2]
+
+  # ── Black Hole in One: a static site ─────────────────────────────────────────
+  blackhole:
+    <<: *defaults
+    build: ../black-hole-in-one
+    image: apps/blackhole
+
+volumes:
+  caddy-data:
+  caddy-config:
+  db-data:

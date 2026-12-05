@@ -1,0 +1,49 @@
+# The only service with public ports. Gets and renews HTTPS certificates on its own.
+{
+	email {$ACME_EMAIL}
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+{$DOMAIN} {
+	import common
+	reverse_proxy portfolio:3000
+}
+
+www.{$DOMAIN} {
+	redir https://{$DOMAIN}{uri} permanent
+}
+
+pulso.{$DOMAIN} {
+	import common
+	# Badges are embedded in other sites' READMEs, so the API serves them directly.
+	handle /badge/* {
+		reverse_proxy pulso-api:8000
+	}
+	handle {
+		reverse_proxy pulso-web:3000
+	}
+}
+
+abacus.{$DOMAIN} {
+	import common
+	reverse_proxy abacus-web:80
+}
+
+trama.{$DOMAIN} {
+	import common
+	reverse_proxy trama-web:80
+}
+
+blackhole.{$DOMAIN} {
+	import common
+	reverse_proxy blackhole:80
+}
