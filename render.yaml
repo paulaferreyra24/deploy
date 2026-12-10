@@ -1,0 +1,52 @@
+# Render Blueprint: the free way to run Pulso, Abacus and Trama while there is no VPS.
+# Each project runs as one free web service built from its own repository (render/Dockerfile
+# there) and keeps its data in its own Neon database. Free services sleep after 15 minutes
+# without visits and take up to a minute to wake. See README.md, "Free hosting".
+services:
+  - type: web
+    name: pulso-monitor
+    runtime: docker
+    plan: free
+    region: virginia
+    repo: https://github.com/paulaferreyra24/pulso
+    branch: develop
+    dockerContext: .
+    dockerfilePath: ./render/Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL # Neon connection string of the "pulso" database
+        sync: false
+
+  - type: web
+    name: abacus-wallet
+    runtime: docker
+    plan: free
+    region: virginia
+    repo: https://github.com/paulaferreyra24/abacus
+    branch: develop
+    dockerContext: .
+    dockerfilePath: ./render/Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: DATABASE_URL # Neon connection string of the "abacus" database
+        sync: false
+      - key: ABACUS_JWT_SECRET
+        generateValue: true
+      - key: ABACUS_DEMO
+        value: "true"
+      - key: ABACUS_DEMO_PER_HOUR
+        value: "60"
+
+  - type: web
+    name: trama-board
+    runtime: docker
+    plan: free
+    region: virginia
+    repo: https://github.com/paulaferreyra24/trama
+    branch: develop
+    dockerContext: .
+    dockerfilePath: ./render/Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL # Neon connection string of the "trama" database
+        sync: false

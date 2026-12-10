@@ -14,6 +14,34 @@ Runs every project on one small server with Docker Compose, behind Caddy.
 renews the HTTPS certificates. One PostgreSQL holds a database and a role per project, created
 on first start by [`postgres/init.sh`](postgres/init.sh).
 
+## Free hosting
+
+Until there is a VPS, the projects run on free plans instead, with no domain of their own:
+
+| Project           | Where                                                   |
+| ----------------- | ------------------------------------------------------- |
+| Portfolio         | Vercel, imported from its repository                    |
+| Black Hole in One | Vercel, imported from its repository                    |
+| Pulso, Abacus, Trama | Render, from [`render.yaml`](render.yaml), with Neon PostgreSQL |
+
+Each Render service is a single container (`render/Dockerfile` in each project) that serves the
+web app and its API together. The trade-offs of the free plans:
+
+- A service sleeps after 15 minutes without visits; the next visit waits for it to wake
+  (Abacus's JVM: about a minute).
+- Pulso checks monitors only while awake, so it shows how the product works rather than
+  monitoring around the clock.
+- Trama runs one server instance instead of two.
+
+To set it up:
+
+1. **Neon**: create a project in AWS US East 1 (next to Render's Virginia region) and three
+   databases in it: `pulso`, `abacus` and `trama`. Copy each one's connection string.
+2. **Render**: New → Blueprint → this repository. Paste each connection string into its
+   service's `DATABASE_URL`. Render builds and starts the three services.
+
+Pooled Neon addresses work too: the services switch to the direct host themselves.
+
 ## Decisions
 
 - **One VPS with Docker Compose** rather than a platform per project: Pulso's worker and
